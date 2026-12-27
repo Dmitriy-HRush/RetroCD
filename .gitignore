@@ -1,0 +1,119 @@
+
+# ============================================================
+# RetroCD - Git ignore rules
+# ============================================================
+
+# ------------------------------------------------------------
+# Build output packages
+# ------------------------------------------------------------
+
+# All retail and diagnostic build outputs
+/OUT/
+
+# Locally prepared release archives in repository root
+/RetroCD-v*.zip
+
+
+# ------------------------------------------------------------
+# Visual C++ 5 build intermediates (repository root)
+# ------------------------------------------------------------
+
+/RETROCD.OBJ
+/RCDPLAYER.OBJ
+/INSTALL.OBJ
+/UNINSTALL.OBJ
+/RCDGUI.OBJ
+/RCDGUI.EXE
+
+
+# ------------------------------------------------------------
+# Win9x build intermediates
+# ------------------------------------------------------------
+
+/BUS95/PATCHIMP.EXE
+
+
+# ------------------------------------------------------------
+# PDR build intermediates and generated files
+# ------------------------------------------------------------
+
+/PDR/PATCH95.EXE
+/PDR/PDR_BUILD.OK
+/PDR/RCDVER.DEF
+
+/PDR/RCDPRT.OBJ
+/PDR/RCDPRT.PDR
+/PDR/RCDPRT.MAP
+
+/PDR/RCDPRT95.OBJ
+/PDR/RCDPRT95.PDR
+/PDR/RCDPRT95.MAP
+
+
+# ------------------------------------------------------------
+# Build stage success markers
+# ------------------------------------------------------------
+
+/BLD/WIN9X.OK
+/BLD/NT4.OK
+/BLD/APPS.OK
+/BLD/GUI.OK
+
+
+# ------------------------------------------------------------
+# NT4 DDK intermediate directories
+# ------------------------------------------------------------
+
+/BUSNT/DRIVER/**/obj/
+
+
+# ------------------------------------------------------------
+# Regression test outputs
+# ------------------------------------------------------------
+
+# Root-level VC5 test executables and logs
+/TESTS/*.EXE
+/TESTS/*.LOG
+
+# NT06 format test executables
+/BUSNT/TESTS/FORMATS/*.EXE
+
+# NT4 runtime test logs
+/BUSNT/NTLOGS/
+
+
+# ------------------------------------------------------------
+# Python test/cache artifacts
+# ------------------------------------------------------------
+
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+
+# ------------------------------------------------------------
+# Temporary files and editor artifacts
+# ------------------------------------------------------------
+
+*.tmp
+*.temp
+*.bak
+*.old
+*.orig
+*.rej
+*~
+
+*.swp
+*.swo
+*.user
+*.suo
+*.ncb
+
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini
