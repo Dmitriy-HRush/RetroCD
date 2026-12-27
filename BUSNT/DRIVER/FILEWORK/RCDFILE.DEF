@@ -1,0 +1,30 @@
+LIBRARY RCDFILE.SYS
+EXPORTS
+    RcdFileAcquire @1
+    RcdFileControlB @2
+    RcdFileObserve @3
+    RcdFileRelease @4
+    RcdFileStart @5
+    RcdFileSubmit @6
+    RcdFileMountCue @7
+    RcdFileAudioScsi @8
+    RcdFileAudioControl @9
+    RcdFileAudioMap @10
+    RcdFileMountMdx @11
+    RcdFileMountMdxMulti @12
+    RcdFileQRecord @13
+    RcdFileQControl @14
+    RcdFileAcquireAt @15
+    RcdFileReleaseAt @16
+    RcdFileObserveAt @17
+    RcdFileSubmitAt @18
+    RcdFileStartAt @19
+    RcdFileControlBAt @20
+    RcdFileMountCueAt @21
+    RcdFileMountMdxAt @22
+    RcdFileMountMdxMultiAt @23
+    RcdFileAudioScsiAt @24
+    RcdFileAudioControlAt @25
+    RcdFileAudioMapAt @26
+    RcdFileQRecordAt @27
+    RcdFileQControlAt @28

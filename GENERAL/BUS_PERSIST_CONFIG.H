@@ -1,0 +1,10 @@
+/* RetroCD 0.82gd3 - shared unchanged RCD_PERSIST_CONFIG ABI. */
+#ifndef RCD_GD3_RCD_PERSIST_CONFIG_TYPE_H
+#define RCD_GD3_RCD_PERSIST_CONFIG_TYPE_H
+typedef struct _RCD_PERSIST_CONFIG {
+    ULONG Signature;
+    ULONG Version;
+    ULONG ActiveMask;
+    ULONG DesiredLetter[RCD_DT_UNIT_COUNT];
+} RCD_PERSIST_CONFIG, *PRCD_PERSIST_CONFIG;
+#endif /* RCD_GD3_RCD_PERSIST_CONFIG_TYPE_H */

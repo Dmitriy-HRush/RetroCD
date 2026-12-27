@@ -1,0 +1,28 @@
+; RetroCD - Win95 IOS/SRB bridge (exact PnP HardwareIDs)
+[Version]
+Signature="$CHICAGO$"
+Class=SCSIAdapter
+ClassGUID={4D36E97B-E325-11CE-BFC1-08002BE10318}
+Provider=%Provider%
+
+[Manufacturer]
+%Mfg%=Models
+
+[Models]
+; Exact Win95 PnP IDs: primary and legacy variants are separate models.
+; Do not match unrelated adapters through the generic SCSI compatible ID.
+%DeviceDesc%=RCD_PRT.Install,*RCDPRT&0&0&0
+%DeviceDesc%=RCD_PRT.Install,*RCDPRT&0000
+
+[RCD_PRT.Install]
+AddReg=RCD_PRT.AddReg
+
+[RCD_PRT.AddReg]
+HKR,,PortDriver,,RcdPrt.pdr
+HKR,,DevLoader,,*IOS
+HKR,,UserDriveLetterAssignment,,"EZ"
+
+[Strings]
+Provider="RetroCD Project"
+Mfg="RetroCD Project"
+DeviceDesc="RetroCD IOS Bridge"

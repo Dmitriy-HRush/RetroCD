@@ -1,0 +1,24 @@
+; RetroCD - virtual CD-ROM WDM backend
+[Version]
+Signature="$CHICAGO$"
+Class=System
+ClassGUID={4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider=%Provider%
+
+[Manufacturer]
+%Mfg%=Models
+
+[Models]
+%DeviceDesc%=RCD_BUS.Install,RCDBUS
+
+[RCD_BUS.Install]
+AddReg=RCD_BUS.AddReg
+
+[RCD_BUS.AddReg]
+HKR,,DevLoader,,*ntkern
+HKR,,NTMPDriver,,"RcdBus.sys"
+
+[Strings]
+Provider="RetroCD Project"
+Mfg="RetroCD Project"
+DeviceDesc="RetroCD WDM Backend"

@@ -1,0 +1,138 @@
+[
+  {
+    "header": "BUS_SRB.H",
+    "functions_range": [
+      "RcdOpcodeBit",
+      "RcdSrbDataBuffer"
+    ],
+    "lines": 45
+  },
+  {
+    "header": "SCSI_BYTES.H",
+    "functions_range": [
+      "RcdGetBe16",
+      "RcdLbaToMsf"
+    ],
+    "lines": 55
+  },
+  {
+    "header": "BUS_TARGET.H",
+    "functions_range": [
+      "RcdResolveTarget",
+      "RcdOpenConfigKey"
+    ],
+    "lines": 108
+  },
+  {
+    "header": "BUS_PERSIST.H",
+    "functions_range": [
+      "RcdSavePersistentConfig",
+      "RcdRememberUnitSense"
+    ],
+    "lines": 69
+  },
+  {
+    "header": "BUS_SENSE.H",
+    "functions_range": [
+      "RcdScsiSuccess",
+      "RcdCopyScsiData"
+    ],
+    "lines": 79
+  },
+  {
+    "header": "BUS_IS_CCD.H",
+    "functions_range": [
+      "RcdIsMountedCcd",
+      "RcdIsMountedCcd"
+    ],
+    "lines": 9
+  },
+  {
+    "header": "BUS_TOC.H",
+    "functions_range": [
+      "RcdCcdReadFullToc",
+      "RcdCueReadToc"
+    ],
+    "lines": 201
+  },
+  {
+    "header": "BUS_AUDIO_STATE.H",
+    "functions_range": [
+      "RcdAudioResetTarget",
+      "RcdAudioSnapshot"
+    ],
+    "lines": 56
+  },
+  {
+    "header": "BUS_AUDIO_QUEUE.H",
+    "functions_range": [
+      "RcdAudioEnqueue",
+      "RcdQueueScsiEject"
+    ],
+    "lines": 123
+  },
+  {
+    "header": "BUS_ASYNC_SUB_POSITION.H",
+    "functions_range": [
+      "RcdQueueAsyncSubPosition",
+      "RcdQueueAsyncSubPosition"
+    ],
+    "lines": 88
+  },
+  {
+    "header": "BUS_ASYNC_COMPLETE.H",
+    "functions_range": [
+      "RcdAsyncCheck",
+      "RcdAsyncCheck"
+    ],
+    "lines": 105
+  },
+  {
+    "header": "BUS_CONTROL_WORK.H",
+    "functions_range": [
+      "RcdSubmitControlWork",
+      "RcdSubmitControlWork"
+    ],
+    "lines": 19
+  },
+  {
+    "header": "BUS_DIAG_SNAPSHOT.H",
+    "functions_range": [
+      "RcdDiagSnapshot",
+      "RcdDiagSnapshot"
+    ],
+    "lines": 34
+  },
+  {
+    "header": "BUS_CONTROL_DEVICE.H",
+    "functions_range": [
+      "RcdCreateControlDevice",
+      "RcdDeleteControlDevice"
+    ],
+    "lines": 84
+  },
+  {
+    "header": "BUS_RELATIONS.H",
+    "functions_range": [
+      "RcdBuildBusRelations",
+      "RcdBuildBusRelations"
+    ],
+    "lines": 61
+  },
+  {
+    "header": "BUS_DISC_MAP_DIAG.H",
+    "functions_range": [
+      "RcdGetDiscMapDiag",
+      "RcdGetDiscMapDiag"
+    ],
+    "lines": 71
+  },
+  {
+    "header": "BUS_UNITS.H",
+    "functions_range": [
+      "RcdAddUnit",
+      "RcdComplete"
+    ],
+    "lines": 158
+  }
+]

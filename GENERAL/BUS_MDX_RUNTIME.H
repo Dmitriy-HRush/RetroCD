@@ -1,0 +1,8 @@
+/* RetroCD 0.82gd3 - shared unchanged RCD_MDX_RUNTIME ABI. */
+#ifndef RCD_GD3_RCD_MDX_RUNTIME_TYPE_H
+#define RCD_GD3_RCD_MDX_RUNTIME_TYPE_H
+typedef struct _RCD_MDX_RUNTIME {
+    RCD_MDX_IMAGE Image;
+    RCD_MDX_GROUP FirstGroup[1];
+} RCD_MDX_RUNTIME, *PRCD_MDX_RUNTIME;
+#endif /* RCD_GD3_RCD_MDX_RUNTIME_TYPE_H */

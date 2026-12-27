@@ -1,0 +1,25 @@
+; RetroCD - IOS/SRB bridge (stable binary ABI)
+[Version]
+Signature="$CHICAGO$"
+Class=SCSIAdapter
+ClassGUID={4D36E97B-E325-11CE-BFC1-08002BE10318}
+Provider=%Provider%
+
+[Manufacturer]
+%Mfg%=Models
+
+[Models]
+%DeviceDesc%=RCD_PRT.Install,*RCDPRT&0000,*RCDPRT&0&0&0,GEN_SCSIADAPTER
+
+[RCD_PRT.Install]
+AddReg=RCD_PRT.AddReg
+
+[RCD_PRT.AddReg]
+HKR,,PortDriver,,RcdPrt.pdr
+HKR,,DevLoader,,*IOS
+HKR,,UserDriveLetterAssignment,,"EZ"
+
+[Strings]
+Provider="RetroCD Project"
+Mfg="RetroCD Project"
+DeviceDesc="RetroCD IOS Bridge"

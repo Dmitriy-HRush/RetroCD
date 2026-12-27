@@ -1,0 +1,14 @@
+#define IDM_ADD             113
+#define IDM_MOUNT           114
+#define IDM_UNMOUNT         115
+#define IDM_OPEN            116
+#define IDM_AUTORUN         117
+#define IDM_REMOVE          118
+#define IDM_KEEP_DRIVE      119
+#define IDM_AUDIO_CD        120
+#define IDM_RESTORE_DRIVE   121
+#define IDM_ABOUT           130
+#define IDM_EXIT            131
+#define IDM_LANGUAGE_SYSTEM 132
+#define IDM_LANGUAGE_ENGLISH 133
+#define IDM_START_WINDOWS    200

@@ -1,0 +1,21 @@
+/* Shared original SRB offsets and SCSI status constants, unchanged from gd2. */
+#ifndef RCD_GD3_SRB_LAYOUT_H
+#define RCD_GD3_SRB_LAYOUT_H
+#define RCD_SRB_FUNCTION_OFFSET     0x02UL
+#define RCD_SRB_STATUS_OFFSET       0x03UL
+#define RCD_SRB_SCSI_STATUS_OFFSET  0x04UL
+#define RCD_SRB_CDB_LENGTH_OFFSET   0x0AUL
+#define RCD_SRB_SENSE_LEN_OFFSET    0x0BUL
+#define RCD_SRB_DATA_LEN_OFFSET     0x10UL
+#define RCD_SRB_DATA_BUFFER_OFFSET  0x18UL
+#define RCD_SRB_SENSE_BUFFER_OFFSET 0x1CUL
+#define RCD_SRB_CDB_OFFSET          0x30UL
+#define RCD_SRB_MIN_CDB0_LENGTH     0x31UL
+
+#define RCD_SRB_FUNCTION_EXECUTE_SCSI 0x00
+#define RCD_SRB_STATUS_SUCCESS      0x01
+#define RCD_SRB_STATUS_ERROR        0x04
+#define RCD_SRB_AUTOSENSE_VALID     0x80
+#define RCD_SCSI_STATUS_GOOD        0x00
+#define RCD_SCSI_STATUS_CHECK       0x02
+#endif

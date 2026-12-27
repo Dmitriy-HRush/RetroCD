@@ -1,0 +1,1528 @@
+;============================================================================
+; RetroCD - Win95 IOS/SCSI port bridge (proven D27N path)
+;
+; First-stage goal: reproduce the proven D347PRT behavior as closely as
+; possible.  No alternate IOS queue/completion design is introduced here.
+; The request path, ProcessRequest path, AEP_DEVICE_INQUIRY and
+; AEP_CONFIG_DCB below follow the original d347prt.pdr disassembly.
+;============================================================================
+
+.486p
+
+MASM6       EQU 1
+BLD_COFF    EQU 1
+IS_32       EQU 1
+INITLOG     EQU 1
+DEBLEVEL    EQU 0
+
+.xlist
+include vmm.inc
+include drp.inc
+include ilb.inc
+include ios.inc
+include aep.inc
+include isp.inc
+
+; Raw Win98 IOS/DCB/IOP/SRB offsets used by D347PRT 3.47.
+; These are intentionally written as offsets so this source follows the
+; recovered binary layout rather than depending on undocumented C structs.
+RCD_DCB_DRIVE_LETTER     EQU 014H
+RCD_DCB_TSD_FLAGS         EQU 016H
+RCD_DCB_USER_DRVLET       EQU 048H
+RCD_DCB_50               EQU 050H
+RCD_DCB_75               EQU 075H
+RCD_DCB_77               EQU 077H
+RCD_DCB_TARGET            EQU 07CH
+RCD_DCB_7D               EQU 07DH
+RCD_DCB_7F               EQU 07FH
+RCD_DCB_80               EQU 080H
+RCD_DCB_INQUIRY_DATA      EQU 082H
+RCD_DCB_BACKEND_A6        EQU 0A6H
+RCD_DCB_ACTIVE_BYTE       EQU 0BBH
+
+RCD_IOP_PHYSICAL_DCB      EQU 004H
+RCD_IOP_LINK_0C           EQU 00CH
+RCD_IOP_LINK_0E           EQU 00EH
+RCD_IOP_CALLDOWN_PTR      EQU 010H
+RCD_IOP_CALLBACK_PTR      EQU 014H
+RCD_IOP_SRB               EQU 020H
+RCD_IOP_IOR_FUNC_STATUS   EQU 068H
+RCD_IOP_IOR_FLAGS         EQU 06CH
+RCD_IOP_BUFFER_PTR        EQU 080H
+RCD_IOP_CB_ENTRY_SIZE     EQU 008H
+
+RCD_SRB_LENGTH            EQU 000H
+RCD_SRB_FUNCTION          EQU 002H
+RCD_SRB_STATUS            EQU 003H
+RCD_SRB_SCSI_STATUS       EQU 004H
+RCD_SRB_TARGET            EQU 006H
+RCD_SRB_CDB_LENGTH        EQU 00AH
+RCD_SRB_FLAGS             EQU 00CH
+RCD_SRB_DATA_LEN          EQU 010H
+RCD_SRB_FIELD_14          EQU 014H
+RCD_SRB_DATA_BUFFER       EQU 018H
+RCD_SRB_CDB               EQU 030H
+RCD_SRB_PRIVATE_40        EQU 040H
+RCD_SRB_PRIVATE_44        EQU 044H
+RCD_SRB_PRIVATE_48        EQU 048H
+
+RCD_ILB_ENQUEUE_IOP       EQU 020H
+RCD_ILB_DEQUEUE_IOP       EQU 024H
+
+include ifs.inc
+include ifsmgr.inc
+include configmg.inc
+.list
+
+RCD_MAJ EQU 4
+RCD_MIN EQU 0
+
+RCD_DT_COOKIE     EQU 0000015BH
+RCD_DT_UNIT_COUNT EQU 8
+
+; Win95 IFSMgr ring-0 file I/O.  IFSMGR.INC is included above because
+; VxDCall does not use the public token value directly: the DDK macro expands
+; the service name to its internal @@IFSMgr_* service-table symbol.
+; RCDBUS.SYS calls the locked wrappers published in interface slots +10/+14/+18.
+IFNDEF R0_OPENCREATFILE
+R0_OPENCREATFILE    EQU 0000D500H
+ENDIF
+IFNDEF R0_READFILE
+R0_READFILE         EQU 0000D600H
+ENDIF
+IFNDEF R0_CLOSEFILE
+R0_CLOSEFILE        EQU 0000D700H
+ENDIF
+IFNDEF R0_GETFILESIZE
+R0_GETFILESIZE      EQU 0000D800H
+ENDIF
+
+; Diagnostic stages (kept compatible with RETROCD STATUS).
+RCD_STAGE_NONE        EQU 0
+RCD_STAGE_DEVICE_INIT EQU 1
+RCD_STAGE_AEP_INIT    EQU 2
+RCD_STAGE_PARENT_OK   EQU 3
+RCD_STAGE_BRIDGE_OK   EQU 4
+RCD_STAGE_DDB_OK      EQU 5
+RCD_STAGE_INQUIRY_OK  EQU 6
+RCD_STAGE_CONFIG_DCB  EQU 7
+RCD_STAGE_REGISTERED  EQU 8
+
+; Diagnostic errors (kept compatible with RETROCD STATUS).
+RCD_ERR_NONE            EQU 0
+RCD_ERR_IOS_REGISTER    EQU 1
+RCD_ERR_GET_PARENT      EQU 2
+RCD_ERR_GET_PRIVATE     EQU 5
+RCD_ERR_DEVICE_OBJECT   EQU 6
+RCD_ERR_DRIVER_OBJECT   EQU 7
+RCD_ERR_FASTIO_NULL     EQU 8
+RCD_ERR_FASTIO_SIZE     EQU 9
+RCD_ERR_BRIDGE_NULL     EQU 10
+RCD_ERR_BRIDGE_CONNECT  EQU 11
+RCD_ERR_BRIDGE_CONTEXT  EQU 12
+RCD_ERR_CREATE_DDB      EQU 14
+RCD_ERR_DDB_MISMATCH    EQU 15
+
+;----------------------------------------------------------------------------
+; Driver Registration Packet.  Keep this identical to the working 0.42d
+; baseline except for the AER implementation below.
+;----------------------------------------------------------------------------
+VXD_IDATA_SEG
+
+RCDName EQU <'RETROCD PORT DRV'>
+
+; Exact D347PRT DRP bytes: LGN=DRP_MISC_PD, feature_code=0,
+; interface requirements=0, bus_type=DRP_BT_SCSI (01h).
+; Earlier RetroCD revisions omitted DRP_bus_type, leaving it at
+; DRP_BT_ESDI (00h), which made IOS enumerate via DCB_unit_on_ctl.
+Drv_Reg_Pkt DRP <EyeCatcher, DRP_MISC_PD, OFFSET32 RCD_AER, \
+                 OFFSET32 rcd_ilb, RCDName, 00H, \
+                 00000000H, 0000H, DRP_BT_SCSI>
+
+VXD_IDATA_ENDS
+
+;----------------------------------------------------------------------------
+VXD_LOCKED_DATA_SEG
+
+PUBLIC rcd_ilb
+rcd_ilb ILB <>
+
+; DT 3.47 private 48h interface.  The original PDR supplies only
+; +00=1 and +04=8 match DT.  RetroCD extensions publish locked callbacks:
+;   +08 = media arrival/removal notification
+;   +0C = target -> actual IOS drive letter
+; D76 Win95: +20 will be Bus pending-completion check; the existing drive
+; letter callback moves to +24. +28/+2C are PDR async ownership callbacks.
+RCD_Interface:
+    DD 1                         ; +00 input flags
+    DD RCD_DT_UNIT_COUNT         ; +04 unit count
+    DD OFFSET32 RCD_MediaNotify     ; +08 RetroCD media-change callback
+    DD OFFSET32 RCD_GetTargetLetter ; +0C target -> actual letter
+    DD OFFSET32 RCD_FileOpen        ; +10 Win95 IFSMgr open/get-size
+    DD OFFSET32 RCD_FileRead        ; +14 Win95 IFSMgr read
+    DD OFFSET32 RCD_FileClose       ; +18 Win95 IFSMgr close
+    DD 0                         ; +1C SCSI dispatcher (backend output)
+    DD 0                         ; +20 Bus completion check (currently NULL)
+    DD 0                         ; +24 Bus target -> requested drive letter
+    DD OFFSET32 RCD_AsyncReset   ; +28 PDR SRB+48 reset
+    DD OFFSET32 RCD_AsyncNotify  ; +2C PDR pending SCSI notify
+    DD 0                         ; +30 Bus IOS completion ACK (future)
+    DD 0                         ; +34 backend output
+    DD 0                         ; +38 backend output
+    DD 0                         ; +3C backend output
+    DD 0                         ; +40 backend output
+    DD 0                         ; +44 backend output
+
+; For 0.42e the registry descriptor argument is present in the exact bridge
+; slot but intentionally empty.  Registry-path reconstruction is deferred
+; until after the core PDR<->WDM transport is proven.
+RCD_EmptyUnicode:
+    DW 0
+    DW 0
+    DD 0
+
+; IMPORTANT: the following 17 DWORDs are contiguous and match RETROCD STATUS.
+PUBLIC rcd_stage
+rcd_stage           DD RCD_STAGE_NONE
+rcd_error           DD RCD_ERR_NONE
+rcd_last_aep        DD 0
+rcd_aep_count       DD 0
+rcd_child_devnode   DD 0
+rcd_parent_devnode  DD 0
+rcd_parent_status   DD 0
+rcd_parent_problem  DD 0
+rcd_private_dword   DD 0
+rcd_fastio          DD 0
+rcd_bridge_context  DD 0
+rcd_ddb             DD 0
+rcd_reg_result      DD 0
+rcd_inquiry_count   DD 0
+rcd_config_count    DD 0
+rcd_last_isp_result DD 0
+rcd_last_target     DD 0
+
+; Not part of the 17-DWORD diagnostic ABI above.
+rcd_init_guard      DD 0             ; exact DT one-time bridge init guard
+rcd_target_dcb      DD 8 DUP (0)     ; current IOS DCB for SCSI targets 0..7
+
+; Legacy D7 trace is excluded from the production PDR. It was purely
+; observational and added CLI/STI around IOS requests.
+
+VXD_LOCKED_DATA_ENDS
+
+;----------------------------------------------------------------------------
+; VxD declaration / control procedure.
+;----------------------------------------------------------------------------
+VXD_LOCKED_CODE_SEG
+
+DECLARE_VIRTUAL_DEVICE RCDPRT, RCD_MAJ, RCD_MIN, RCD_CTL,, \
+                       UNDEFINED_INIT_ORDER \
+                       ,,,Drv_Reg_Pkt
+
+RCD_CTL PROC NEAR
+    Control_Dispatch SYS_DYNAMIC_DEVICE_INIT, RCD_INIT
+    Control_Dispatch SYS_DYNAMIC_DEVICE_EXIT, RCD_EXIT
+    clc
+    ret
+RCD_CTL ENDP
+
+BeginProc RCD_EXIT
+    clc
+    ret
+EndProc RCD_EXIT
+
+;----------------------------------------------------------------------------
+; +34 is reserved; the matched PDR has no snapshot producer.
+;----------------------------------------------------------------------------
+
+;----------------------------------------------------------------------------
+; RetroCD extension used by RCDBUS after MOUNT/UNMOUNT.
+; Called at application time through the private bridge input slot +08.
+; Args: Target (DWORD), Present (DWORD).
+; It asks IOS to broadcast a media-only arrival/removal for the target DCB.
+;----------------------------------------------------------------------------
+RCD_MediaNotify PROC NEAR
+    push ebp
+    mov ebp, esp
+    push esi
+    push edi
+
+    mov eax, DWORD PTR [ebp+08H]
+    cmp eax, 8
+    jae RCD_MN_Fail
+
+    mov esi, DWORD PTR [rcd_target_dcb+eax*4]
+    test esi, esi
+    jz RCD_MN_Fail
+
+    sub esp, 0CH
+    mov edi, esp
+    xor eax, eax
+    mov WORD PTR [edi+02H], ax
+    mov DWORD PTR [edi+04H], esi
+    mov DWORD PTR [edi+08H], 1      ; media-only flag
+
+    cmp DWORD PTR [ebp+0CH], 0
+    je RCD_MN_Removed
+    mov WORD PTR [edi+00H], 0EH     ; ISP_DEVICE_ARRIVED
+    jmp RCD_MN_Call
+
+RCD_MN_Removed:
+    mov WORD PTR [edi+00H], 0DH     ; ISP_DEVICE_REMOVED
+
+RCD_MN_Call:
+    push edi
+    call [rcd_ilb.ILB_Service_rtn]
+    add esp, 4
+    movzx eax, WORD PTR [edi+02H]
+    add esp, 0CH
+    test eax, eax
+    jnz RCD_MN_IosError
+    mov eax, 1
+    jmp RCD_MN_Done
+
+; Keep success=1 and missing DCB=0.  On an IOS rejection return
+; 0001xxxxh, preserving the 16-bit IOS result for diagnostic builds.
+; RCDBUS accepts ONLY 1, so this remains a failure at every call site.
+RCD_MN_IosError:
+    or eax, 10000H
+    jmp RCD_MN_Done
+
+RCD_MN_Fail:
+    xor eax, eax
+
+RCD_MN_Done:
+    pop edi
+    pop esi
+    mov esp, ebp
+    pop ebp
+    ret 8
+RCD_MediaNotify ENDP
+
+;----------------------------------------------------------------------------
+; RetroCD extension: return the drive letter currently assigned by IOS to a
+; target DCB.  Return value is 0=A: .. 25=Z:, or FFFFFFFFh if the target is
+; not configured / not yet associated with a logical drive.
+;----------------------------------------------------------------------------
+RCD_GetTargetLetter PROC NEAR
+    push ebp
+    mov ebp, esp
+    push edx
+
+    mov eax, DWORD PTR [ebp+08H]
+    cmp eax, 8
+    jae RCD_GTL_Fail
+
+    mov edx, DWORD PTR [rcd_target_dcb+eax*4]
+    test edx, edx
+    jz RCD_GTL_Fail
+
+    movzx eax, BYTE PTR [edx+RCD_DCB_DRIVE_LETTER]
+    cmp eax, 25
+    jbe RCD_GTL_Done
+
+RCD_GTL_Fail:
+    or eax, 0FFFFFFFFH
+
+RCD_GTL_Done:
+    pop edx
+    mov esp, ebp
+    pop ebp
+    ret 4
+RCD_GetTargetLetter ENDP
+
+;----------------------------------------------------------------------------
+; Win95 image-file backend.
+;
+; These locked wrappers deliberately use the context-independent Ring-0 file
+; API.  The file handle returned by R0_OPENCREATFILE is global and can be used
+; by later SCSI requests independently of the process that issued MOUNT.
+;
+; ULONG __stdcall RCD_FileOpen(char *Path, ULONG *SizeOut)
+;   return: ring-0 handle, or 0 on error
+;----------------------------------------------------------------------------
+RCD_FileOpen PROC NEAR
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    push ecx
+    push edx
+
+    mov esi, DWORD PTR [ebp+08H]
+    test esi, esi
+    jz RCD_FO_Fail
+
+    ; INT 21h/6Ch-compatible flags:
+    ;   access = read-only (0)
+    ;   sharing = deny none (4 << 4 = 40h)
+    ;   action = open existing, fail if absent (DL=1)
+    mov eax, R0_OPENCREATFILE
+    mov ebx, 00000040H
+    xor ecx, ecx
+    mov edx, 00000001H
+    VxDCall IFSMgr_Ring0_FileIO
+    jc RCD_FO_Fail
+
+    mov edi, eax                    ; preserve ring-0 file handle
+
+    mov ebx, edi
+    mov eax, R0_GETFILESIZE
+    VxDCall IFSMgr_Ring0_FileIO
+    jc RCD_FO_CloseFail
+
+    mov edx, DWORD PTR [ebp+0CH]
+    test edx, edx
+    jz RCD_FO_CloseFail
+    mov DWORD PTR [edx], eax        ; file size
+
+    mov eax, edi                    ; return handle
+    jmp RCD_FO_Done
+
+RCD_FO_CloseFail:
+    mov ebx, edi
+    mov eax, R0_CLOSEFILE
+    VxDCall IFSMgr_Ring0_FileIO
+
+RCD_FO_Fail:
+    xor eax, eax
+
+RCD_FO_Done:
+    pop edx
+    pop ecx
+    pop edi
+    pop esi
+    pop ebx
+    mov esp, ebp
+    pop ebp
+    ret 8
+RCD_FileOpen ENDP
+
+;----------------------------------------------------------------------------
+; ULONG __stdcall RCD_FileRead(
+;     ULONG Handle, void *Buffer, ULONG Length, ULONG Offset, ULONG *BytesRead)
+;   return: 1 success, 0 failure
+;----------------------------------------------------------------------------
+RCD_FileRead PROC NEAR
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    push edx
+
+    mov ebx, DWORD PTR [ebp+08H]
+    mov esi, DWORD PTR [ebp+0CH]
+    mov ecx, DWORD PTR [ebp+10H]
+    mov edx, DWORD PTR [ebp+14H]
+
+    test ebx, ebx
+    jz RCD_FR_Fail
+    test esi, esi
+    jz RCD_FR_Fail
+
+    mov eax, R0_READFILE
+    VxDCall IFSMgr_Ring0_FileIO
+    jc RCD_FR_Fail
+
+    mov edx, DWORD PTR [ebp+18H]
+    test edx, edx
+    jz RCD_FR_Success
+    mov DWORD PTR [edx], ecx        ; actual byte count per Win95 DDK
+
+RCD_FR_Success:
+    mov eax, 1
+    jmp RCD_FR_Done
+
+RCD_FR_Fail:
+    mov edx, DWORD PTR [ebp+18H]
+    test edx, edx
+    jz RCD_FR_FailNoStore
+    mov DWORD PTR [edx], 0
+RCD_FR_FailNoStore:
+    xor eax, eax
+
+RCD_FR_Done:
+    pop edx
+    pop edi
+    pop esi
+    pop ebx
+    mov esp, ebp
+    pop ebp
+    ret 20
+RCD_FileRead ENDP
+
+;----------------------------------------------------------------------------
+; ULONG __stdcall RCD_FileClose(ULONG Handle)
+;   return: 1 success, 0 failure
+;----------------------------------------------------------------------------
+RCD_FileClose PROC NEAR
+    push ebp
+    mov ebp, esp
+    push ebx
+
+    mov ebx, DWORD PTR [ebp+08H]
+    test ebx, ebx
+    jz RCD_FC_Fail
+
+    mov eax, R0_CLOSEFILE
+    VxDCall IFSMgr_Ring0_FileIO
+    jc RCD_FC_Fail
+
+    mov eax, 1
+    jmp RCD_FC_Done
+
+RCD_FC_Fail:
+    xor eax, eax
+
+RCD_FC_Done:
+    pop ebx
+    mov esp, ebp
+    pop ebp
+    ret 4
+RCD_FileClose ENDP
+
+;----------------------------------------------------------------------------
+; RetroCD strict drive-letter support.
+;
+; DCB_user_drvlet is a pair of zero-based drive numbers, not ASCII letters.
+; For a pinned G: range the value is therefore 0606h.  DCB_TSD_USER_SET tells
+; the Win9x TSD that a caller supplied a drive-letter range.  AUTO leaves the
+; normal INF/IOS policy untouched.
+;----------------------------------------------------------------------------
+RCD_PrepareDesiredLetter PROC NEAR
+    push ebp
+    mov ebp, esp
+    push esi
+    push ecx
+    push edx
+
+    mov esi, DWORD PTR [ebp+08H]
+    test esi, esi
+    jz RCD_PDL_Done
+
+    mov eax, DWORD PTR [RCD_Interface+24H]
+    test eax, eax
+    jz RCD_PDL_Done
+
+    movzx ecx, BYTE PTR [esi+RCD_DCB_TARGET]
+    push ecx
+    call eax
+    cmp eax, 25
+    ja RCD_PDL_Done
+
+    ; DCB_user_drvlet = {first,last}, both zero-based drive numbers.
+    mov ecx, eax
+    mov edx, eax
+    shl edx, 8
+    or ecx, edx
+    mov WORD PTR [esi+RCD_DCB_USER_DRVLET], cx
+    or WORD PTR [esi+RCD_DCB_TSD_FLAGS], 0010H ; DCB_TSD_USER_SET
+
+RCD_PDL_Done:
+    pop edx
+    pop ecx
+    pop esi
+    mov esp, ebp
+    pop ebp
+    ret 4
+RCD_PrepareDesiredLetter ENDP
+
+;----------------------------------------------------------------------------
+; Strictly bind a pinned target to its requested drive letter using IOS itself.
+;
+; ISP_DRIVE_LETTER_PICK with USE_RANGE|USER_ONLY and a one-letter range means
+; IOS must return exactly the requested letter or fail.  ISP_ASSOCIATE_DCB then
+; binds the physical CD-ROM DCB to that drive number.  AUTO is a no-op so the
+; first boot-time drive can still use the normal E..Z policy.
+;
+; Return EAX=1 on success/AUTO, EAX=0 if the requested letter cannot be bound.
+;----------------------------------------------------------------------------
+RCD_AssociateDesiredLetter PROC NEAR
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+
+    mov esi, DWORD PTR [ebp+08H]
+    test esi, esi
+    jz RCD_ADA_Success
+
+    mov eax, DWORD PTR [RCD_Interface+24H]
+    test eax, eax
+    jz RCD_ADA_Success
+
+    movzx ecx, BYTE PTR [esi+RCD_DCB_TARGET]
+    push ecx
+    call eax
+    cmp eax, 25
+    ja RCD_ADA_Success
+    mov ebx, eax                            ; requested 0=A .. 25=Z
+
+    ; ISP_pick_drive_letter is 0Ch bytes.
+    sub esp, 0CH
+    mov edi, esp
+    xor eax, eax
+    mov DWORD PTR [edi+00H], eax
+    mov DWORD PTR [edi+04H], eax
+    mov DWORD PTR [edi+08H], eax
+    mov WORD PTR [edi+00H], 10H            ; ISP_DRIVE_LETTER_PICK
+    mov DWORD PTR [edi+04H], esi           ; physical DCB
+    mov BYTE PTR [edi+08H], bl             ; range first
+    mov BYTE PTR [edi+09H], bl             ; range last
+    mov BYTE PTR [edi+0AH], 09H            ; USER_ONLY | USE_RANGE
+
+    push edi
+    call [rcd_ilb.ILB_Service_rtn]
+    add esp, 4
+    movzx eax, WORD PTR [edi+02H]
+    mov DWORD PTR [rcd_last_isp_result], eax
+    test eax, eax
+    jnz RCD_ADA_FailPacket
+
+    ; IOS may rewrite the selected byte; USER_ONLY guarantees it must still
+    ; equal the requested letter, but use the returned value as authority.
+    movzx ebx, BYTE PTR [edi+08H]
+
+    ; Reuse the same 0Ch for ISP_dcb_associate.
+    xor eax, eax
+    mov DWORD PTR [edi+00H], eax
+    mov DWORD PTR [edi+04H], eax
+    mov DWORD PTR [edi+08H], eax
+    mov WORD PTR [edi+00H], 06H            ; ISP_ASSOCIATE_DCB
+    mov DWORD PTR [edi+04H], esi
+    mov BYTE PTR [edi+08H], bl
+    mov BYTE PTR [edi+09H], 0              ; flags
+
+    push edi
+    call [rcd_ilb.ILB_Service_rtn]
+    add esp, 4
+    movzx eax, WORD PTR [edi+02H]
+    mov DWORD PTR [rcd_last_isp_result], eax
+    test eax, eax
+    jnz RCD_ADA_FailPacket
+
+    mov BYTE PTR [esi+RCD_DCB_DRIVE_LETTER], bl
+    add esp, 0CH
+
+RCD_ADA_Success:
+    mov eax, 1
+    jmp RCD_ADA_Done
+
+RCD_ADA_FailPacket:
+    add esp, 0CH
+    xor eax, eax
+
+RCD_ADA_Done:
+    pop edi
+    pop esi
+    pop ebx
+    mov esp, ebp
+    pop ebp
+    ret 4
+RCD_AssociateDesiredLetter ENDP
+
+;----------------------------------------------------------------------------
+; If the bridge has connected, publish the 17-DWORD PDR state into RCDBUS.
+; Backend callback +20h is RetroCD-only diagnostic plumbing for this phase.
+;----------------------------------------------------------------------------
+RCD_PushDiag PROC NEAR
+    ; DT interface +20 is a backend API slot.  Do not hijack it for RetroCD
+    ; diagnostics in the baseline port.
+    ret
+RCD_PushDiag ENDP
+
+;----------------------------------------------------------------------------
+; Core DT-like bridge probe.
+;
+; Input: [esp+4] = AEP pointer
+; Return: EAX = 1 on bridge success, 0 on failure.
+;
+; A failure here does NOT fail AEP_INITIALIZE.  0.42d proved that the driver
+; can load cleanly; 0.42e keeps that baseline and exposes bridge status through
+; RETROCD STATUS instead of turning every bridge experiment into Code 10.
+;----------------------------------------------------------------------------
+RCD_TryBridge PROC NEAR
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+
+    mov esi, DWORD PTR [ebp+8]
+
+    ; Child devnode supplied by IOS in AEP_INITIALIZE.
+    mov eax, DWORD PTR [esi.AEP_bi_i_hdevnode]
+    mov DWORD PTR [rcd_child_devnode], eax
+    test eax, eax
+    jnz RCD_TB_HaveChild
+
+    mov DWORD PTR [rcd_error], RCD_ERR_GET_PARENT
+    jmp RCD_TB_Fail
+
+RCD_TB_HaveChild:
+    ; CONFIGMG_Get_Parent(&parent, child, 0)
+    lea eax, rcd_parent_devnode
+    push 0
+    push DWORD PTR [rcd_child_devnode]
+    push eax
+    VxDCall _CONFIGMG_Get_Parent
+    add esp, 0CH
+
+    test eax, eax
+    jz RCD_TB_ParentOK
+
+    mov DWORD PTR [rcd_error], RCD_ERR_GET_PARENT
+    jmp RCD_TB_Fail
+
+RCD_TB_ParentOK:
+    mov DWORD PTR [rcd_stage], RCD_STAGE_PARENT_OK
+
+    ; CONFIGMG_Get_Private_DWord(&private, child, parent, 0)
+    lea eax, rcd_private_dword
+    push 0
+    push DWORD PTR [rcd_parent_devnode]
+    push DWORD PTR [rcd_child_devnode]
+    push eax
+    VxDCall _CONFIGMG_Get_Private_DWord
+    add esp, 10H
+
+    test eax, eax
+    jz RCD_TB_PrivateOK
+
+    mov DWORD PTR [rcd_error], RCD_ERR_GET_PRIVATE
+    jmp RCD_TB_Fail
+
+RCD_TB_PrivateOK:
+    ; Recovered DT chain:
+    ; private DWORD -> DEVICE_OBJECT -> DRIVER_OBJECT -> FastIoDispatch.
+    mov eax, DWORD PTR [rcd_private_dword]
+    test eax, eax
+    jnz RCD_TB_DeviceOK
+
+    mov DWORD PTR [rcd_error], RCD_ERR_DEVICE_OBJECT
+    jmp RCD_TB_Fail
+
+RCD_TB_DeviceOK:
+    mov eax, DWORD PTR [eax+08H]
+    test eax, eax
+    jnz RCD_TB_DriverOK
+
+    mov DWORD PTR [rcd_error], RCD_ERR_DRIVER_OBJECT
+    jmp RCD_TB_Fail
+
+RCD_TB_DriverOK:
+    mov eax, DWORD PTR [eax+28H]
+    mov DWORD PTR [rcd_fastio], eax
+    test eax, eax
+    jnz RCD_TB_FastIoOK
+
+    mov DWORD PTR [rcd_error], RCD_ERR_FASTIO_NULL
+    jmp RCD_TB_Fail
+
+RCD_TB_FastIoOK:
+    cmp DWORD PTR [eax], 74H
+    je RCD_TB_SizeOK
+
+    mov DWORD PTR [rcd_error], RCD_ERR_FASTIO_SIZE
+    jmp RCD_TB_Fail
+
+RCD_TB_SizeOK:
+    mov edx, DWORD PTR [eax+70H]
+    test edx, edx
+    jnz RCD_TB_EntryOK
+
+    mov DWORD PTR [rcd_error], RCD_ERR_BRIDGE_NULL
+    jmp RCD_TB_Fail
+
+RCD_TB_EntryOK:
+    ; Match D347PRT input interface: 1, 8.  RetroCD uses +08 as an
+    ; extension callback for IOS media arrival/removal notification.
+    mov DWORD PTR [RCD_Interface+00H], 1
+    mov DWORD PTR [RCD_Interface+04H], RCD_DT_UNIT_COUNT
+    mov DWORD PTR [RCD_Interface+08H], OFFSET32 RCD_MediaNotify
+    mov DWORD PTR [RCD_Interface+0CH], OFFSET32 RCD_GetTargetLetter
+    mov DWORD PTR [RCD_Interface+10H], OFFSET32 RCD_FileOpen
+    mov DWORD PTR [RCD_Interface+14H], OFFSET32 RCD_FileRead
+    mov DWORD PTR [RCD_Interface+18H], OFFSET32 RCD_FileClose
+    mov DWORD PTR [RCD_Interface+1CH], 0
+    mov DWORD PTR [RCD_Interface+20H], 0
+    mov DWORD PTR [RCD_Interface+24H], 0
+    mov DWORD PTR [RCD_Interface+28H], OFFSET32 RCD_AsyncReset
+    mov DWORD PTR [RCD_Interface+2CH], OFFSET32 RCD_AsyncNotify
+    mov DWORD PTR [RCD_Interface+30H], 0
+    mov DWORD PTR [RCD_Interface+34H], 0
+    mov DWORD PTR [RCD_Interface+38H], 0
+    mov DWORD PTR [RCD_Interface+3CH], 0
+    mov DWORD PTR [RCD_Interface+40H], 0
+    mov DWORD PTR [RCD_Interface+44H], 0
+
+    mov DWORD PTR [rcd_bridge_context], 0
+
+    ; DT-shaped five-argument private bridge call:
+    ;   (loadHandle, registryDescriptor, 15Bh, interface, &context)
+    ; LoadHandle and registry descriptor are deliberately inert in 0.42e;
+    ; the transport and object-chain are what this revision proves.
+    push OFFSET32 rcd_bridge_context
+    push OFFSET32 RCD_Interface
+    push RCD_DT_COOKIE
+    push OFFSET32 RCD_EmptyUnicode
+    push 0
+    call edx
+
+    cmp DWORD PTR [rcd_bridge_context], 0
+    jne RCD_TB_ContextOK
+
+    mov DWORD PTR [rcd_error], RCD_ERR_BRIDGE_CONTEXT
+    jmp RCD_TB_Fail
+
+RCD_TB_ContextOK:
+    cmp DWORD PTR [RCD_Interface+1CH], 0
+    jne RCD_TB_Success
+
+    mov DWORD PTR [rcd_error], RCD_ERR_BRIDGE_CONNECT
+    jmp RCD_TB_Fail
+
+RCD_TB_Success:
+    mov DWORD PTR [rcd_stage], RCD_STAGE_BRIDGE_OK
+    mov DWORD PTR [rcd_error], RCD_ERR_NONE
+    call RCD_PushDiag
+    mov eax, 1
+    jmp RCD_TB_Done
+
+RCD_TB_Fail:
+    xor eax, eax
+
+RCD_TB_Done:
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 4
+RCD_TryBridge ENDP
+
+;----------------------------------------------------------------------------
+; D347PRT 3.47 request path.
+;
+; This is a semantic port of the original code recovered from d347prt.pdr:
+;   - prepare SRB exactly before queueing
+;   - ILB enqueue/dequeue and DCB+BBh active byte
+;   - ProcessRequest dispatch by SRB.Function 00h/10h/12h
+;   - backend call Dispatch(DDB+20h, SRB)
+;   - AL=0 synchronous completion path
+;   - IOS callback-stack handling and in-function next-IOP loop
+;----------------------------------------------------------------------------
+
+RCD_ProcessRequest PROC NEAR
+    push ebp
+    mov  ebp, esp
+    push ebx
+    push esi
+    mov  esi, DWORD PTR [ebp+08H]          ; current IOP
+    push edi
+    mov  edi, DWORD PTR [ebp+0CH]          ; physical DCB
+    xor  ebx, ebx
+
+RCD_PR_Loop:
+    mov eax, DWORD PTR [esi+RCD_IOP_IOR_FLAGS]
+    test ah, ah                             ; exact D347PRT sign-bit test
+    mov ecx, DWORD PTR [esi+RCD_IOP_CALLDOWN_PTR]
+    mov DWORD PTR [ebp+08H], esi            ; current completed IOP
+    jns RCD_PR_LegacyLink
+
+    mov edx, DWORD PTR [ecx+08H]
+    mov eax, DWORD PTR [esi+RCD_IOP_SRB]
+    mov DWORD PTR [eax+RCD_SRB_PRIVATE_44], edx
+    mov DWORD PTR [eax+RCD_SRB_PRIVATE_48], 1
+
+    mov cx, WORD PTR [esi+RCD_IOP_LINK_0E]
+    mov WORD PTR [esi+RCD_IOP_LINK_0C], cx
+
+    movzx ecx, BYTE PTR [eax+RCD_SRB_FUNCTION]
+    sub ecx, ebx
+    mov BYTE PTR [eax+RCD_SRB_SCSI_STATUS], bl
+    jz RCD_PR_ExecuteScsi                   ; Function 00h
+
+    sub ecx, 10H
+    jz RCD_PR_Function10                    ; Function 10h
+
+    sub ecx, 02H
+    jz RCD_PR_Function12                    ; Function 12h
+
+    mov BYTE PTR [eax+RCD_SRB_STATUS], 022H
+    jmp RCD_PR_PopCallback
+
+RCD_PR_Function12:
+    mov BYTE PTR [eax+RCD_SRB_STATUS], 001H
+    jmp RCD_PR_PopCallback
+
+RCD_PR_Function10:
+    mov BYTE PTR [eax+RCD_SRB_STATUS], 003H
+    jmp RCD_PR_PopCallback
+
+RCD_PR_ExecuteScsi:
+    ; D347PRT requires the DDB associated with the call-down chain.
+    cmp edx, DWORD PTR [rcd_ddb]
+    je RCD_PR_HaveDdb
+
+    mov BYTE PTR [eax+RCD_SRB_SCSI_STATUS], 0FFH
+    mov BYTE PTR [eax+RCD_SRB_STATUS], 00AH
+    jmp RCD_PR_PopCallback
+
+RCD_PR_HaveDdb:
+    mov edx, DWORD PTR [edx+20H]            ; backend context, like DT
+    push eax                                ; SRB
+    push edx                                ; context
+    call DWORD PTR [RCD_Interface+1CH]
+
+    test al, al
+    jnz RCD_PR_Return                       ; exact DT branch; no invented meaning
+
+RCD_PR_PopCallback:
+    mov eax, DWORD PTR [esi+RCD_IOP_CALLBACK_PTR]
+    sub eax, RCD_IOP_CB_ENTRY_SIZE
+    mov DWORD PTR [ebp+0CH], eax
+    mov DWORD PTR [esi+RCD_IOP_CALLBACK_PTR], eax
+    jmp RCD_PR_Complete
+
+RCD_PR_LegacyLink:
+    mov ecx, DWORD PTR [ecx+0CH]
+    mov DWORD PTR [ebp+0CH], ecx
+    mov DWORD PTR [esi+RCD_IOP_CALLDOWN_PTR], ecx
+
+RCD_PR_Complete:
+    cli
+    push edi
+    call DWORD PTR [rcd_ilb+RCD_ILB_DEQUEUE_IOP]
+    mov esi, eax
+    add esp, 4
+
+    cmp esi, ebx
+    jne RCD_PR_HaveNext
+    mov BYTE PTR [edi+RCD_DCB_ACTIVE_BYTE], bl
+
+RCD_PR_HaveNext:
+    sti
+
+    push DWORD PTR [ebp+08H]                ; IOP -- exact DT callback argument
+    mov eax, DWORD PTR [ebp+0CH]            ; callback entry
+    call DWORD PTR [eax]
+    add esp, 4
+
+    cmp esi, ebx
+    jne RCD_PR_Loop
+
+RCD_PR_Return:
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 8
+RCD_ProcessRequest ENDP
+
+;----------------------------------------------------------------------------
+; D77 Win95: same DT-shaped pending-IOS completion mechanism as D76.
+; BUS95 now returns AL=1 for ISO/CUE READ with deferred VMM file I/O,
+; publishes the +20 completion checker and +30 post-IOS ACK.  Ordinary
+; non-READ SCSI commands continue returning AL=0 synchronously.
+;
+; +28: Bus resets SRB+48 to 1 after taking ownership of ready I/O.
+; +2C: Bus notifies PDR that a pending SRB may be ready for IOS callback.
+; PDR asks Bus +20 before decrement; +30 ACK is called after IOS callback.
+;----------------------------------------------------------------------------
+RCD_AsyncReset PROC NEAR
+    mov ecx, DWORD PTR [esp+08H]   ; (Context,Srb)
+    test ecx, ecx
+    jz RCD_AR_Done
+    mov eax, 1
+    xchg DWORD PTR [ecx+RCD_SRB_PRIVATE_48], eax
+RCD_AR_Done:
+    ret 8
+RCD_AsyncReset ENDP
+
+RCD_AsyncNotify PROC NEAR
+    push ebp
+    mov ebp, esp
+    push ebx
+    push edx
+    mov ebx, DWORD PTR [ebp+0CH]      ; (Context,Srb)
+    test ebx, ebx
+    jz RCD_AN_Done
+    mov edx, 1
+    lock xadd DWORD PTR [ebx+RCD_SRB_PRIVATE_48], edx
+    inc edx                            ; original DT: only 1->2 enters
+    cmp edx, 2
+    jne RCD_AN_Done
+    push ebx
+    call RCD_AsyncDrain
+RCD_AN_Done:
+    pop edx
+    pop ebx
+    pop ebp
+    ret 8
+RCD_AsyncNotify ENDP
+
+; Original DT VMM timeout callback contract: EDX holds the saved SRB.
+RCD_AsyncTimeout PROC NEAR
+    push ecx
+    push edx
+    call RCD_AsyncDrain
+    pop ecx
+    ret
+RCD_AsyncTimeout ENDP
+
+RCD_AsyncDrain PROC NEAR
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    mov ebx, DWORD PTR [ebp+08H]    ; SRB
+
+    ; Bus completion check through SRB+44 -> DDB+20, bridge +20.
+    mov edx, DWORD PTR [ebx+RCD_SRB_PRIVATE_44]
+    test edx, edx
+    jz RCD_AD_Decrement
+    mov edx, DWORD PTR [edx+20H]
+    mov eax, DWORD PTR [RCD_Interface+20H]
+    test eax, eax
+    jz RCD_AD_Decrement
+    movzx ecx, BYTE PTR [ebx+RCD_SRB_TARGET]
+    push ecx                          ; Target
+    push edx                          ; Context
+    call eax                          ; NTAPI; callee cleans 8 bytes
+
+RCD_AD_Decrement:
+    mov eax, -1
+    lock xadd DWORD PTR [ebx+RCD_SRB_PRIVATE_48], eax
+    dec eax                            ; resulting count
+    cmp eax, 1
+    jle RCD_AD_CountLeOne
+
+    ; DT Set_Async_Time_Out: VMM 000100FEH, 1ms, EDX=Srb.
+    mov eax, 1
+    mov edx, ebx
+    mov esi, OFFSET32 RCD_AsyncTimeout
+    int 20H
+    DD 000100FEH
+    jmp RCD_AD_Done
+
+RCD_AD_CountLeOne:
+    test eax, eax
+    jnz RCD_AD_Done                ; not ready: 2->1, retain IOS IOP
+
+    mov esi, DWORD PTR [ebx+RCD_SRB_PRIVATE_40]
+    mov edi, DWORD PTR [esi+RCD_IOP_PHYSICAL_DCB]
+    mov ebx, DWORD PTR [esi+RCD_IOP_CALLBACK_PTR]
+    sub ebx, RCD_IOP_CB_ENTRY_SIZE
+    mov DWORD PTR [esi+RCD_IOP_CALLBACK_PTR], ebx
+
+    ; Complete exactly one IOS IOP and start the next queued request.
+    push esi                         ; completed IOP
+    cli
+    push edi
+    call DWORD PTR [rcd_ilb+RCD_ILB_DEQUEUE_IOP]
+    add esp, 4
+    mov esi, eax
+    test esi, esi
+    jnz RCD_AD_NextReady
+    mov BYTE PTR [edi+RCD_DCB_ACTIVE_BYTE], 0
+RCD_AD_NextReady:
+    sti
+    pop eax                          ; original completed IOP
+    push eax
+    call DWORD PTR [ebx]            ; IOS callback(IOP)
+    add esp, 4
+    test esi, esi
+    jz RCD_AD_Ack
+    push edi
+    push esi
+    call RCD_ProcessRequest
+
+RCD_AD_Ack:
+    ; IOS may already have released SRB/IOP. Only context is stable.
+    mov eax, DWORD PTR [RCD_Interface+30H]
+    test eax, eax
+    jz RCD_AD_Done
+    push DWORD PTR [rcd_bridge_context]
+    call eax
+    jmp RCD_AD_Done
+
+RCD_AD_Done:
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 4
+RCD_AsyncDrain ENDP
+
+
+RCD_Request PROC NEAR
+    mov eax, DWORD PTR [esp+04H]             ; IOP
+    mov eax, DWORD PTR [esp+04H]             ; IOP
+    mov ecx, DWORD PTR [eax+RCD_IOP_IOR_FLAGS]
+    test ch, ch                              ; exact D347PRT sign-bit test
+    push esi
+    mov esi, DWORD PTR [eax+RCD_IOP_PHYSICAL_DCB]
+    jns RCD_RQ_Queue
+
+    ; Exact SRB preparation done by D347PRT before enqueue.
+    cmp WORD PTR [eax+RCD_IOP_IOR_FUNC_STATUS], 0FH
+    mov ecx, DWORD PTR [eax+RCD_IOP_SRB]
+    jne RCD_RQ_NotFunc0F
+
+    mov dx, WORD PTR [ecx+RCD_SRB_FIELD_14]
+    mov WORD PTR [eax+RCD_IOP_LINK_0E], dx
+    mov WORD PTR [eax+RCD_IOP_LINK_0C], dx
+
+RCD_RQ_NotFunc0F:
+    test BYTE PTR [ecx+RCD_SRB_FLAGS], 0C0H
+    mov DWORD PTR [ecx+RCD_SRB_DATA_BUFFER], 0
+    jz RCD_RQ_Queue
+
+    mov edx, DWORD PTR [eax+RCD_IOP_BUFFER_PTR]
+    mov DWORD PTR [ecx+RCD_SRB_DATA_BUFFER], edx
+    test BYTE PTR [eax+RCD_IOP_IOR_FLAGS], 02H
+    jz RCD_RQ_Queue
+
+    mov edx, DWORD PTR [edx+04H]
+    mov DWORD PTR [ecx+RCD_SRB_DATA_BUFFER], edx
+
+RCD_RQ_Queue:
+    push esi
+    push eax
+    call DWORD PTR [rcd_ilb+RCD_ILB_ENQUEUE_IOP]
+    add esp, 8
+
+    cli
+    mov al, BYTE PTR [esi+RCD_DCB_ACTIVE_BYTE]
+    test al, al
+    jnz RCD_RQ_Exit
+
+    push esi
+    call DWORD PTR [rcd_ilb+RCD_ILB_DEQUEUE_IOP]
+    add esp, 4
+    test eax, eax
+    jz RCD_RQ_Exit
+
+    mov BYTE PTR [esi+RCD_DCB_ACTIVE_BYTE], 1
+    sti
+
+    push esi
+    push eax
+    call RCD_ProcessRequest
+    pop esi
+    ret
+
+RCD_RQ_Exit:
+    sti
+    pop esi
+    ret
+RCD_Request ENDP
+
+
+; Exact D347PRT helper used by AEP_CONFIG_DCB.
+; The original binary copies the literal eight-byte signature "D347PRT "
+; to DCB+0A6h.  Earlier RetroCD revisions misidentified these bytes as
+; an initialized flag/FastIo pointer.
+RCD_FillDcbBackend PROC NEAR
+    mov eax, DWORD PTR [esp+04H]
+    mov DWORD PTR [eax+00H], 037343344H      ; "D347"
+    mov DWORD PTR [eax+04H], 020545250H      ; "PRT "
+    ret 4
+RCD_FillDcbBackend ENDP
+
+;----------------------------------------------------------------------------
+; Minimal asynchronous event handler.
+;----------------------------------------------------------------------------
+BeginProc RCD_AER, esp
+
+ArgVar AEPPtr, DWORD
+
+    EnterProc
+    mov ebx, AEPPtr
+
+    inc DWORD PTR [rcd_aep_count]
+    movzx eax, WORD PTR [ebx.AEP_Func]
+    mov DWORD PTR [rcd_last_aep], eax
+    mov WORD PTR [ebx.AEP_result], AEP_SUCCESS
+
+    cmp ax, AEP_INITIALIZE
+    je RCD_AI
+    cmp ax, AEP_DEVICE_INQUIRY
+    je RCD_DI
+    cmp ax, AEP_CONFIG_DCB
+    je RCD_CD
+    cmp ax, AEP_UNCONFIG_DCB
+    je RCD_AEP04
+    cmp ax, 05H
+    je RCD_AEP05
+    cmp ax, 0FH
+    je RCD_AEP0F
+
+    ; Original D347PRT leaves unhandled AEPs successful at this dispatcher
+    ; level.  Keep the baseline equally conservative.
+    jmp RCD_AX
+
+RCD_AI:
+    mov DWORD PTR [rcd_stage], RCD_STAGE_AEP_INIT
+
+    ; Exact D347PRT initialization shape:
+    ; the bridge/object-chain setup is attempted only once.  XCHG with
+    ; memory is atomic on x86, matching the original one-time init guard.
+    mov eax, 1
+    xchg eax, DWORD PTR [rcd_init_guard]
+    test eax, eax
+    jnz RCD_AI_BridgeAlreadyInitialized
+
+    push ebx
+    call RCD_TryBridge
+    test eax, eax
+    jnz RCD_AI_BridgeReady
+
+    mov WORD PTR [ebx.AEP_result], 0FFFFH
+    jmp RCD_AX
+
+RCD_AI_BridgeAlreadyInitialized:
+    ; 0.5 dynamic-target extension.  Original DT keeps a static adapter and
+    ; therefore connects the private WDM bridge only once.  RetroCD ADD/REMOVE
+    ; deliberately removes/recreates the adapter PDO to force an IOS SCSI
+    ; rescan.  RCDBUS drops its PDR callback pointers during that transition,
+    ; so every subsequent AEP_INITIALIZE must republish this PDR instance's
+    ; callbacks/interface to the still-loaded backend.
+    ;
+    ; This does not alter the recovered DDB/SRB request path; it only restores
+    ; the private bridge after our own dynamic PnP rescan.
+    push ebx
+    call RCD_TryBridge
+    test eax, eax
+    jnz RCD_AI_BridgeReady
+
+    mov WORD PTR [ebx.AEP_result], 0FFFFH
+    jmp RCD_AX
+
+RCD_AI_BridgeReady:
+    ; D347PRT keeps one 1Ch local ISP packet and reuses it for CREATE_DDB
+    ; and, on the duplicate path, ISP_DEALLOC_DDB.
+    sub esp, 1CH
+    mov edi, esp
+    mov [edi].ISP_func, ISP_CREATE_DDB
+    mov [edi].ISP_ddb_size, 24H
+    mov [edi].ISP_ddb_flags, 0
+
+    push edi
+    call [rcd_ilb.ILB_Service_rtn]
+    add esp, 4
+    movzx ecx, [edi].ISP_result
+    mov DWORD PTR [rcd_last_isp_result], ecx
+    mov edx, [edi].ISP_ddb_ptr             ; candidate DDB
+
+    test edx, edx
+    jz RCD_AI_DdbFailWithPacket
+
+    ; D347PRT publishes exactly one DDB.  If another AEP_INITIALIZE races or
+    ; repeats after the first one, the newly-created DDB is immediately
+    ; deallocated and this INITIALIZE is reported as failed.
+    xor eax, eax
+    lock cmpxchg DWORD PTR [rcd_ddb], edx
+    test eax, eax
+    jz RCD_AI_DdbAcceptedWithPacket
+
+    ; Exact duplicate-DDB packet recovered from the original binary:
+    ;   +00 = 09h (ISP_DEALLOC_DDB)
+    ;   +04 = candidate DDB
+    ;   +08 = interface slot +18h
+    mov eax, DWORD PTR [RCD_Interface+18H]
+    mov DWORD PTR [edi+08H], eax
+    mov WORD PTR [edi+00H], 09H
+    mov DWORD PTR [edi+04H], edx
+    push edi
+    call [rcd_ilb.ILB_Service_rtn]
+    add esp, 4
+    add esp, 1CH
+
+    mov DWORD PTR [rcd_error], RCD_ERR_DDB_MISMATCH
+    mov WORD PTR [ebx.AEP_result], 0FFFFH
+    jmp RCD_AX
+
+RCD_AI_DdbAcceptedWithPacket:
+    add esp, 1CH
+    mov eax, edx
+    mov ecx, DWORD PTR [rcd_bridge_context]
+    mov DWORD PTR [eax+20H], ecx
+
+    ; Exact D347PRT post-CREATE_DDB initialization.
+    mov BYTE PTR [eax+10H], 1
+    mov ecx, DWORD PTR [ebx+17H]
+    mov DWORD PTR [eax+18H], ecx
+    mov BYTE PTR [ebx+11H], 0FH
+    mov BYTE PTR [ebx+12H], 0
+
+    mov DWORD PTR [rcd_stage], RCD_STAGE_DDB_OK
+    mov DWORD PTR [rcd_error], RCD_ERR_NONE
+    jmp RCD_AX
+
+RCD_AI_InitFail:
+    cmp DWORD PTR [rcd_error], RCD_ERR_NONE
+    jne RCD_AI_SetFailResult
+    mov DWORD PTR [rcd_error], RCD_ERR_BRIDGE_CONTEXT
+RCD_AI_SetFailResult:
+    mov WORD PTR [ebx.AEP_result], 0FFFFH
+    jmp RCD_AX
+
+RCD_AI_DdbFailWithPacket:
+    add esp, 1CH
+
+RCD_AI_DdbFail:
+    cmp DWORD PTR [rcd_error], RCD_ERR_NONE
+    jne RCD_AI_DdbFailResult
+    mov DWORD PTR [rcd_error], RCD_ERR_CREATE_DDB
+RCD_AI_DdbFailResult:
+    mov WORD PTR [ebx.AEP_result], 0FFFFH
+    jmp RCD_AX
+
+
+; Track DCB lifetime for RetroCD media notifications.
+RCD_AEP04:
+    mov edx, DWORD PTR [ebx+0CH]
+    xor ecx, ecx
+RCD_AEP04_Loop:
+    cmp ecx, 8
+    jae RCD_AX
+    cmp DWORD PTR [rcd_target_dcb+ecx*4], edx
+    jne RCD_AEP04_Next
+    mov DWORD PTR [rcd_target_dcb+ecx*4], 0
+    jmp RCD_AX
+RCD_AEP04_Next:
+    inc ecx
+    jmp RCD_AEP04_Loop
+
+; Exact D347PRT AEP function 05h handler.
+; It validates the event DDB/DCB relationship and returns result=1 on
+; mismatch; otherwise the dispatcher-level success result is preserved.
+RCD_AEP05:
+    mov ecx, ebx
+    mov eax, DWORD PTR [rcd_ddb]
+    cmp DWORD PTR [ecx+04H], eax
+    mov edx, DWORD PTR [ecx+0CH]
+    jne RCD_AEP05_Fail
+    test BYTE PTR [edx+6DH], 80H
+    jz RCD_AEP05_Fail
+    mov edx, DWORD PTR [edx+20H]
+    cmp DWORD PTR [edx+44H], eax
+    je RCD_AX
+RCD_AEP05_Fail:
+    mov WORD PTR [ecx+02H], 1
+    jmp RCD_AX
+
+; Exact D347PRT AEP function 0Fh handler.
+; Atomically clears the global DDB if the event refers to that DDB.
+RCD_AEP0F:
+    mov eax, DWORD PTR [ebx+04H]
+    xor ecx, ecx
+    mov edx, OFFSET32 rcd_ddb
+    lock cmpxchg DWORD PTR [edx], ecx
+    jne RCD_AX
+
+    push edi
+    mov edi, OFFSET32 rcd_target_dcb
+    xor eax, eax
+    mov ecx, 8
+    rep stosd
+    pop edi
+    jmp RCD_AX
+
+
+; D347PRT AEP_DEVICE_INQUIRY.  It sends a real SCSI INQUIRY through the
+; backend and copies the resulting 36 bytes to DCB+82h.
+RCD_DI:
+    inc DWORD PTR [rcd_inquiry_count]
+
+    mov edx, DWORD PTR [ebx.AEP_ddb]
+    mov esi, DWORD PTR [ebx.AEP_i_d_dcb]
+    xor eax, eax
+
+    cmp DWORD PTR [rcd_ddb], eax
+    je RCD_DI_Mismatch
+    cmp edx, DWORD PTR [rcd_ddb]
+    jne RCD_DI_Mismatch
+
+    cmp BYTE PTR [esi+RCD_DCB_75], al
+    jne RCD_DI_Mismatch
+    cmp BYTE PTR [esi+RCD_DCB_7D], al
+    jne RCD_DI_Mismatch
+    cmp BYTE PTR [esi+RCD_DCB_TARGET], 8
+    jb RCD_DI_DoInquiry
+
+    mov WORD PTR [ebx.AEP_result], 2
+    jmp RCD_DI_Done
+
+RCD_DI_DoInquiry:
+    sub esp, 64H
+    mov edi, esp                              ; local SRB base
+    push 10H
+    xor eax, eax
+    pop ecx
+    rep stosd                                 ; zero 64-byte SRB
+
+    mov edi, esp                              ; SRB base again
+    mov WORD PTR [edi+RCD_SRB_LENGTH], 40H
+    mov BYTE PTR [edi+RCD_SRB_CDB_LENGTH], 6
+    mov al, BYTE PTR [esi+RCD_DCB_TARGET]
+    mov BYTE PTR [edi+RCD_SRB_TARGET], al
+
+    lea eax, [esp+40H]                        ; 36-byte inquiry buffer
+    mov DWORD PTR [edi+RCD_SRB_DATA_BUFFER], eax
+    mov DWORD PTR [edi+RCD_SRB_DATA_LEN], 24H
+    mov DWORD PTR [edi+RCD_SRB_FLAGS], 64H
+    mov BYTE PTR [edi+RCD_SRB_CDB+0], 12H
+    mov BYTE PTR [edi+RCD_SRB_CDB+4], 24H
+
+    push edi
+    push DWORD PTR [edx+20H]
+    call DWORD PTR [RCD_Interface+1CH]
+
+    mov al, BYTE PTR [edi+RCD_SRB_STATUS]
+    and al, 3FH
+    cmp al, 01H
+    je RCD_DI_Copy
+    cmp al, 12H
+    je RCD_DI_Copy
+
+    mov WORD PTR [ebx.AEP_result], 1
+    add esp, 64H
+    jmp RCD_DI_Done
+
+RCD_DI_Copy:
+    push esi
+    call RCD_PrepareDesiredLetter
+
+    lea edi, [esi+RCD_DCB_INQUIRY_DATA]
+    mov ecx, 9
+    lea esi, [esp+40H]
+    rep movsd
+    add esp, 64H
+    mov DWORD PTR [rcd_stage], RCD_STAGE_INQUIRY_OK
+    jmp RCD_DI_Done
+
+RCD_DI_Mismatch:
+    or WORD PTR [ebx.AEP_result], 0FFFFH
+
+RCD_DI_Done:
+    jmp RCD_AX
+
+
+; D347PRT AEP_CONFIG_DCB.
+RCD_CD:
+    inc DWORD PTR [rcd_config_count]
+    mov DWORD PTR [rcd_stage], RCD_STAGE_CONFIG_DCB
+
+    mov esi, DWORD PTR [ebx.AEP_d_c_dcb]
+    test esi, esi
+    jz RCD_CD_Done
+
+    movzx eax, BYTE PTR [esi+RCD_DCB_TARGET]
+    cmp eax, 8
+    jae RCD_CD_NoTrack
+    mov DWORD PTR [rcd_target_dcb+eax*4], esi
+RCD_CD_NoTrack:
+    push esi
+    call RCD_PrepareDesiredLetter
+
+    lea eax, [esi+RCD_DCB_BACKEND_A6]
+    push eax
+    call RCD_FillDcbBackend
+
+    mov BYTE PTR [esi+RCD_DCB_77], 1
+    mov DWORD PTR [esi+RCD_DCB_50], 00020000H
+    mov BYTE PTR [esi+RCD_DCB_7F], 12H
+    xor eax, eax
+    mov WORD PTR [esi+RCD_DCB_80], ax
+    mov DWORD PTR [esi+RCD_DCB_ACTIVE_BYTE], eax
+
+    ; Exact D347PRT CONFIG_DCB path: the DDB and backend context were
+    ; established during AEP_INITIALIZE.  CONFIG_DCB does not republish or
+    ; overwrite either of them; it only prepares the DCB and inserts calldown.
+RCD_CD_Insert:
+    sub esp, SIZE ISP_calldown_insert
+    mov edi, esp
+    xor eax, eax
+    mov WORD PTR [edi].ISP_i_cd_expan_len, ax
+    mov WORD PTR [edi].ISP_func, ISP_INSERT_CALLDOWN
+    mov DWORD PTR [edi].ISP_i_cd_flags, 00000009H
+    mov DWORD PTR [edi].ISP_i_cd_dcb, esi
+    mov DWORD PTR [edi].ISP_i_cd_req, OFFSET32 RCD_Request
+    mov eax, DWORD PTR [ebx.AEP_ddb]
+    mov DWORD PTR [edi].ISP_i_cd_ddb, eax
+    mov al, BYTE PTR [ebx.AEP_lgn]
+    mov BYTE PTR [edi].ISP_i_cd_lgn, al
+    mov BYTE PTR [edi].ISP_pad4, 0
+
+    push edi
+    call [rcd_ilb.ILB_Service_rtn]
+    add esp, 4
+    movzx eax, WORD PTR [edi].ISP_result
+    mov DWORD PTR [rcd_last_isp_result], eax
+    add esp, SIZE ISP_calldown_insert
+
+    ; Once the DCB has a call-down chain, bind an explicitly requested letter
+    ; through IOS.  Failure means this DCB must not silently fall back to E:.
+    test eax, eax
+    jnz RCD_CD_Done
+    push esi
+    call RCD_AssociateDesiredLetter
+    test eax, eax
+    jnz RCD_CD_Done
+    mov WORD PTR [ebx.AEP_result], 1       ; AEP_FAILURE
+
+RCD_CD_Done:
+    jmp RCD_AX
+
+RCD_AX:
+    LeaveProc
+    Return
+
+EndProc RCD_AER
+
+VXD_LOCKED_CODE_ENDS
+
+;----------------------------------------------------------------------------
+; Dynamic initialization.  Keep the working 0.42d acceptance rule.
+;----------------------------------------------------------------------------
+VXD_ICODE_SEG
+
+BeginProc RCD_INIT
+
+    mov DWORD PTR [rcd_stage], RCD_STAGE_DEVICE_INIT
+    mov DWORD PTR [rcd_error], RCD_ERR_NONE
+
+    push OFFSET32 Drv_Reg_Pkt
+    VxDCall IOS_Register
+    add esp, 4
+
+    movzx eax, Drv_Reg_Pkt.DRP_reg_result
+    mov DWORD PTR [rcd_reg_result], eax
+
+    cmp ax, DRP_REMAIN_RESIDENT
+    je RCD_IOK
+    cmp ax, DRP_MINIMIZE
+    je RCD_IOK
+
+    mov DWORD PTR [rcd_error], RCD_ERR_IOS_REGISTER
+    call RCD_PushDiag
+    stc
+    ret
+
+RCD_IOK:
+    mov DWORD PTR [rcd_stage], RCD_STAGE_REGISTERED
+    call RCD_PushDiag
+    clc
+    ret
+
+EndProc RCD_INIT
+
+VXD_ICODE_ENDS
+
+END
