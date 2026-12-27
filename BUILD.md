@@ -110,7 +110,7 @@ Build flags and the driver ABI are unchanged.
 - `AUDIO\CDDA_PLAYER.C` still builds to the original `RCDPLAYER.OBJ`; DirectSound behavior and linker inputs are unchanged.
 - `SECTOR\` — shared CD sector integrity, EDC/ECC, SUB and READ CD MSF helpers; Win95/98 bus drivers include these headers directly.
 - `CONTROL\` — Win9x Configuration Manager bridge and AutoRun registry/drive-selection policies.
-- `DIAG\` — existing optional bus/PDR trace and Q-status headers; release diagnostic policy is unchanged.
+- `DIAG\` — DPM self-test files.
 - `SETUP\` — installer/uninstaller sources and their private Win95 headers.
 - `FORMATS\CCD\`, `NRG\`, `MDS\` and `MDX\` — disc-image readers and related format-specific headers; `GENERAL\` keeps shared driver code.
 - Format `.C` files are still included by the existing translation units; no extra objects or libraries are added to `BUILD.BAT`.
