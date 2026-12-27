@@ -4,7 +4,7 @@
  *  - Z_SOLO / NO_GZIP / Z_PREFIX keep it user-mode and private;
  *  - a single reusable stream serves the one AudioWorker thread;
  *  - no zlib1.dll, malloc per sector/group, SSE or new Win9x imports.
- * Original zlib source/license: THIRD_PARTY/ZLIB/LICENSE. */
+ * Original zlib source/license: THIRD_PARTY_NOTICES.md. */
 #include "FAST_INFLATE.H"
 #include <stdlib.h>
 #include <string.h>
