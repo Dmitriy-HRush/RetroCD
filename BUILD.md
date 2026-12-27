@@ -75,7 +75,7 @@ without deleting anything. Copy/package only the selected directory; do not
 include `OUT/Diag` in a retail archive. For a `BUILD diag` run on NT without
 98DDK kernel tools, use `--platform nt`. Retained older platform files will
 be reported as extras in a single-family check. Native PE imports still
-require DUMPBIN on the VC5 host; see [R04 audit](TESTS/BUILD_MODE_AUDIT.md).
+require DUMPBIN on the VC5 host.
 
 
 ## Build output
@@ -104,7 +104,7 @@ Build flags and the driver ABI are unchanged.
 
 ## Source layout
 
-- `BUSNT\DRIVER\` — NT4 miniport, file worker and control driver; `BUSNT\FORMATS\`, `BUSNT\SCSI\` and `BUSNT\DRIVES\` hold NT-specific runtime helpers; `BUSNT\TESTS\` holds standalone tests (see [BUSNT/README.md](BUSNT/README.md)).
+- `BUSNT\DRIVER\` — NT4 miniport, file worker and control driver; `BUSNT\FORMATS\`, `BUSNT\SCSI\` and `BUSNT\DRIVES\` hold NT-specific runtime helpers; `BUSNT\TESTS\` holds standalone tests (see [BUSNT/README_BUSNT.md](BUSNT/README_BUSNT.md)).
 - `GUI\` — tray interface sources and linker response file.
 - `AUDIO\` — user-mode CD-DA player (`CDDA_PLAYER.C/.H`), MCI default drive policy and audio-worker polling priority.
 - `AUDIO\CDDA_PLAYER.C` still builds to the original `RCDPLAYER.OBJ`; DirectSound behavior and linker inputs are unchanged.
