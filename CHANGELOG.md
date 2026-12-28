@@ -2,18 +2,7 @@
 
 All notable changes to RetroCD are documented in this file.
 
-## [Unreleased]
-
-### Added
-- 
-
-### Changed
-- 
-
-### Fixed
-- 
-
-## [1.00] - RELEASE DATE
+## [1.00] - 29.12.2026
 
 ### Added
 - Initial public release of RetroCD.
