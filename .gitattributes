@@ -1,0 +1,5 @@
+# Preserve original line endings by default.
+* -text
+
+# Windows batch files must use CRLF.
+*.[bB][aA][tT] text eol=crlf
