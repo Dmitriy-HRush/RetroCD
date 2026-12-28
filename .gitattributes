@@ -3,3 +3,7 @@
 
 # Windows batch files must use CRLF.
 *.[bB][aA][tT] text eol=crlf
+
+# Plain-text manuals for legacy Windows.
+/Readme_en.txt text eol=crlf
+/Readme_ru.txt text eol=crlf
